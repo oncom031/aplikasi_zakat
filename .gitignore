@@ -1,0 +1,55 @@
+# IDE and General ignores
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Root vendor files
+/vendor/
+/composer.lock
+
+# =========================================================================
+# Laravel Backend Ignores
+# =========================================================================
+/backend_laravel/.env
+/backend_laravel/.env.backup
+/backend_laravel/.env.production
+/backend_laravel/composer.lock
+/backend_laravel/vendor/
+/backend_laravel/public/storage
+/backend_laravel/bootstrap/cache/*.php
+/backend_laravel/storage/framework/cache/data/*
+/backend_laravel/storage/framework/sessions/*
+/backend_laravel/storage/framework/views/*.php
+/backend_laravel/storage/framework/testing/*
+/backend_laravel/storage/app/public/avatars/*
+!/backend_laravel/storage/app/public/avatars/.gitkeep
+/backend_laravel/storage/logs/*.log
+/backend_laravel/storage/oauth-*.key
+/.phpunit.result.cache
+
+# =========================================================================
+# Flutter Frontend Ignores
+# =========================================================================
+/frontend_flutter/.dart_tool/
+/frontend_flutter/.flutter-plugins
+/frontend_flutter/.flutter-plugins-dependencies
+/frontend_flutter/.packages
+/frontend_flutter/build/
+/frontend_flutter/ios/Flutter/ephemeral/
+/frontend_flutter/ios/Flutter/Flutter.podspec
+/frontend_flutter/ios/Flutter/Generated.xcconfig
+/frontend_flutter/ios/Flutter/flutter_export_environment.sh
+/frontend_flutter/android/key.properties
+/frontend_flutter/android/app/local.properties
+/frontend_flutter/android/app/Flutter/Generated.gradle
+/frontend_flutter/android/app/src/main/res/values/strings.xml
+/frontend_flutter/.env.local
+/frontend_flutter/.env.development.local
+/frontend_flutter/.env.production.local
+/frontend_flutter/pubspec.lock
+
+# Crashlytics generated file
+/frontend_flutter/ios/FirebaseBuildConfig.json

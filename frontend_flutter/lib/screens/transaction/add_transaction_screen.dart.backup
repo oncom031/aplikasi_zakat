@@ -1,0 +1,892 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../../models/zakat_type.dart';
+import '../../models/rice_type.dart';
+import '../../services/transaction_service.dart';
+import '../../services/zakat_type_service.dart';
+import '../../services/rice_type_service.dart';
+import '../../utils/constants.dart';
+import '../../utils/validators.dart';
+import '../../utils/formatters.dart';
+import '../../utils/currency_input_formatter.dart';
+import '../../widgets/custom_button.dart';
+import '../../widgets/custom_text_field.dart';
+import '../../widgets/loading_overlay.dart';
+import 'transaction_detail_screen.dart';
+
+class AddTransactionScreen extends StatefulWidget {
+  const AddTransactionScreen({super.key});
+
+  @override
+  State<AddTransactionScreen> createState() => _AddTransactionScreenState();
+}
+
+class _AddTransactionScreenState extends State<AddTransactionScreen> {
+  final _formKey = GlobalKey<FormState>();
+  
+  // Controllers
+  final _nameController = TextEditingController();
+  final _nikController = TextEditingController();
+  final _phoneController = TextEditingController();
+  final _addressController = TextEditingController();
+  final _numberOfPeopleController = TextEditingController();
+  final _amountRiceController = TextEditingController();
+  final _amountMoneyController = TextEditingController();
+  final _infaqController = TextEditingController();
+  final _notesController = TextEditingController();
+  
+  // State
+  List<ZakatType> _zakatTypes = [];
+  List<RiceType> _riceTypes = [];
+  ZakatType? _selectedZakatType;
+  RiceType? _selectedRiceType;
+  String _paymentType = PaymentType.beras;
+  DateTime _paymentDate = DateTime.now();
+  bool _isLoading = false;
+  bool _isLoadingTypes = true;
+  
+  // Calculation state
+  double _zakatAmount = 0;
+  double _infaqAmount = 0;
+  double _totalAmount = 0;
+  String? _calculationInfo;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadZakatTypes();
+    _loadRiceTypes();
+    _numberOfPeopleController.addListener(_onNumberOfPeopleChanged);
+    _infaqController.addListener(_onInfaqChanged);
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _nikController.dispose();
+    _phoneController.dispose();
+    _addressController.dispose();
+    _numberOfPeopleController.dispose();
+    _amountRiceController.dispose();
+    _amountMoneyController.dispose();
+    _infaqController.dispose();
+    _notesController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadZakatTypes() async {
+    final result = await ZakatTypeService.getZakatTypes();
+    
+    if (result['success'] == true) {
+      setState(() {
+        _zakatTypes = result['data'];
+        // Select Zakat Fitrah by default
+        _selectedZakatType = _zakatTypes.firstWhere(
+          (type) => type.slug == 'fitrah',
+          orElse: () => _zakatTypes.first,
+        );
+      });
+    } else {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(result['message'] ?? 'Gagal memuat jenis zakat')),
+        );
+      }
+    }
+  }
+
+  Future<void> _loadRiceTypes() async {
+    setState(() => _isLoadingTypes = true);
+    
+    final result = await RiceTypeService.getRiceTypes();
+    
+    if (result['success'] == true) {
+      setState(() {
+        _riceTypes = result['data'];
+        // Select first rice type by default
+        if (_riceTypes.isNotEmpty) {
+          _selectedRiceType = _riceTypes.first;
+        }
+        _isLoadingTypes = false;
+      });
+      
+      // Auto-calculate if user already entered number of people
+      if (_paymentType == PaymentType.uang && 
+          _numberOfPeopleController.text.isNotEmpty &&
+          _selectedRiceType != null) {
+        final numberOfPeople = int.tryParse(_numberOfPeopleController.text);
+        if (numberOfPeople != null && numberOfPeople > 0) {
+          _calculateAmount(numberOfPeople);
+        }
+      }
+    } else {
+      setState(() => _isLoadingTypes = false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(result['message'] ?? 'Gagal memuat jenis beras')),
+        );
+      }
+    }
+  }
+
+  void _onNumberOfPeopleChanged() {
+    if (_numberOfPeopleController.text.isEmpty) {
+      setState(() {
+        _calculationInfo = null;
+        if (_paymentType == PaymentType.uang) {
+          _amountMoneyController.clear();
+        }
+      });
+      return;
+    }
+
+    final numberOfPeople = int.tryParse(_numberOfPeopleController.text);
+    if (numberOfPeople == null || numberOfPeople < 1) {
+      setState(() {
+        _calculationInfo = null;
+        if (_paymentType == PaymentType.uang) {
+          _amountMoneyController.clear();
+        }
+      });
+      return;
+    }
+
+    // For uang payment, require rice type selection
+    if (_paymentType == PaymentType.uang && _selectedRiceType == null) {
+      setState(() {
+        _calculationInfo = '⚠️ Pilih jenis beras terlebih dahulu';
+        _amountMoneyController.clear();
+      });
+      return;
+    }
+
+    _calculateAmount(numberOfPeople);
+  }
+
+  void _onInfaqChanged() {
+    // Parse formatted value
+    final infaqValue = CurrencyInputFormatter.parse(_infaqController.text);
+    _infaqAmount = infaqValue.toDouble();
+    
+    // Recalculate when infaq changes (only for uang payment)
+    if (_paymentType == PaymentType.uang && _numberOfPeopleController.text.isNotEmpty) {
+      final numberOfPeople = int.tryParse(_numberOfPeopleController.text);
+      if (numberOfPeople != null && numberOfPeople > 0) {
+        _calculateAmount(numberOfPeople);
+      }
+    }
+  }
+
+  Future<void> _calculateAmount(int numberOfPeople) async {
+    try {
+      final result = await TransactionService.calculateAmount(
+        numberOfPeople: numberOfPeople,
+        paymentType: _paymentType,
+        riceTypeId: _selectedRiceType?.id,
+      );
+
+      if (result['success'] == true) {
+        final data = result['data'];
+        
+        // Use safe parsing with null checks
+        final suggestedRice = (data['suggested_rice'] is num) 
+            ? (data['suggested_rice'] as num).toDouble() 
+            : double.tryParse(data['suggested_rice']?.toString() ?? '0') ?? 0.0;
+            
+        final suggestedMoney = (data['suggested_money'] is num)
+            ? (data['suggested_money'] as num).toDouble()
+            : double.tryParse(data['suggested_money']?.toString() ?? '0') ?? 0.0;
+            
+        final riceTypeName = data['rice_type_name'] as String?;
+
+        setState(() {
+          if (_paymentType == PaymentType.beras) {
+            _amountRiceController.text = suggestedRice.toString();
+            _calculationInfo = riceTypeName;
+            _zakatAmount = suggestedMoney;
+            _totalAmount = suggestedMoney;
+          } else {
+            // For uang payment - store values in state
+            _zakatAmount = suggestedMoney;
+            _totalAmount = _zakatAmount + _infaqAmount;
+            _calculationInfo = riceTypeName;
+            
+            // Don't set controller - will be displayed in summary card
+            _amountMoneyController.clear();
+          }
+        });
+      } else {
+        // Handle API error
+        setState(() {
+          _calculationInfo = null;
+          _zakatAmount = 0;
+          _infaqAmount = 0;
+          _totalAmount = 0;
+          _amountMoneyController.clear();
+        });
+        
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(result['message'] ?? 'Gagal menghitung'),
+              backgroundColor: AppColors.error,
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      // Handle exception
+      setState(() {
+        _calculationInfo = null;
+        _zakatAmount = 0;
+        _infaqAmount = 0;
+        _totalAmount = 0;
+        _amountMoneyController.clear();
+      });
+      
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error kalkulasi: $e'),
+            backgroundColor: AppColors.error,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _selectDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _paymentDate,
+      firstDate: DateTime.now().subtract(const Duration(days: 365)),
+      lastDate: DateTime.now(),
+    );
+
+    if (picked != null && picked != _paymentDate) {
+      setState(() => _paymentDate = picked);
+    }
+  }
+
+  String _formatDate(DateTime date) {
+    const monthNames = [
+      'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+      'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+    ];
+    
+    return '${date.day} ${monthNames[date.month - 1]} ${date.year}';
+  }
+
+  Future<void> _submit() async {
+    if (!_formKey.currentState!.validate()) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Mohon lengkapi form dengan benar')),
+      );
+      return;
+    }
+
+    if (_selectedZakatType == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Pilih jenis zakat terlebih dahulu')),
+      );
+      return;
+    }
+
+    setState(() => _isLoading = true);
+
+    try {
+      final data = {
+        'muzakki_name': _nameController.text.trim(),
+        'muzakki_nik': _nikController.text.trim().isEmpty ? null : _nikController.text.trim(),
+        'muzakki_phone': _phoneController.text.trim(),
+        'muzakki_address': _addressController.text.trim(),
+        'zakat_type_id': _selectedZakatType!.id,
+        'rice_type_id': _selectedRiceType?.id,
+        'payment_type': _paymentType,
+        'number_of_people': int.parse(_numberOfPeopleController.text),
+        'payment_date': _paymentDate.toIso8601String().split('T')[0],
+        'notes': _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
+      };
+
+      if (_paymentType == PaymentType.beras) {
+        data['amount_rice'] = double.parse(_amountRiceController.text);
+      } else {
+        data['amount_money'] = _totalAmount;
+        // Add infaq amount if filled
+        if (_infaqAmount > 0) {
+          data['infaq_amount'] = _infaqAmount;
+        }
+      }
+
+      final result = await TransactionService.createTransaction(data);
+
+      setState(() => _isLoading = false);
+
+      if (result['success'] == true) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(result['message'] ?? 'Transaksi berhasil disimpan'),
+              backgroundColor: AppColors.success,
+            ),
+          );
+
+          // Navigate to detail page
+          Navigator.pushReplacement(
+            context,
+            MaterialPageRoute(
+              builder: (context) => TransactionDetailScreen(
+                transaction: result['data'],
+              ),
+            ),
+          );
+        }
+      } else {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(result['message'] ?? 'Gagal menyimpan transaksi'),
+              backgroundColor: AppColors.error,
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      setState(() => _isLoading = false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Terjadi kesalahan: $e'),
+            backgroundColor: AppColors.error,
+          ),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LoadingOverlay(
+      isLoading: _isLoading,
+      child: Scaffold(
+        backgroundColor: AppColors.background,
+        appBar: AppBar(
+          title: const Text('Bayar Zakat Fitrah'),
+          backgroundColor: AppColors.primary,
+          foregroundColor: Colors.white,
+        ),
+        body: _isLoadingTypes
+            ? const Center(child: CircularProgressIndicator())
+            : Column(
+                children: [
+                  // Form content (scrollable)
+                  Expanded(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(AppSizes.paddingMedium),
+                      child: Form(
+                        key: _formKey,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _buildSectionHeader('Data Muzakki'),
+                            const SizedBox(height: AppSizes.paddingMedium),
+                            _buildMuzakkiSection(),
+                            
+                            const SizedBox(height: AppSizes.paddingLarge),
+                            
+                            _buildSectionHeader('Data Zakat'),
+                            const SizedBox(height: AppSizes.paddingMedium),
+                            _buildZakatSection(),
+                            
+                            const SizedBox(height: 80), // Space for summary card
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  
+                  // Summary card (fixed at bottom) - Tokopedia style
+                  if (_paymentType == PaymentType.uang && _totalAmount > 0)
+                    _buildSummaryCard(),
+                ],
+              ),
+      ),
+    );
+  }
+
+  Widget _buildSectionHeader(String title) {
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSizes.paddingMedium,
+        vertical: AppSizes.paddingSmall,
+      ),
+      decoration: BoxDecoration(
+        color: AppColors.primary.withOpacity(0.1),
+        borderRadius: BorderRadius.circular(AppSizes.radiusSmall),
+      ),
+      child: Text(
+        title,
+        style: AppTextStyles.heading3.copyWith(color: AppColors.primary),
+      ),
+    );
+  }
+
+  Widget _buildMuzakkiSection() {
+    return Container(
+      padding: const EdgeInsets.all(AppSizes.paddingMedium),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(AppSizes.radiusMedium),
+      ),
+      child: Column(
+        children: [
+          CustomTextField(
+            label: 'Nama Lengkap *',
+            hint: 'Masukkan nama lengkap',
+            controller: _nameController,
+            validator: Validators.name,
+            keyboardType: TextInputType.name,
+          ),
+          const SizedBox(height: AppSizes.paddingMedium),
+          CustomTextField(
+            label: 'NIK (Opsional)',
+            hint: '16 digit NIK',
+            controller: _nikController,
+            validator: Validators.nik,
+            keyboardType: TextInputType.number,
+            maxLength: 16,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          ),
+          const SizedBox(height: AppSizes.paddingMedium),
+          CustomTextField(
+            label: 'No. HP *',
+            hint: '08xxxxxxxxxx',
+            controller: _phoneController,
+            validator: Validators.phone,
+            keyboardType: TextInputType.phone,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          ),
+          const SizedBox(height: AppSizes.paddingMedium),
+          CustomTextField(
+            label: 'Alamat *',
+            hint: 'Masukkan alamat lengkap',
+            controller: _addressController,
+            validator: Validators.address,
+            keyboardType: TextInputType.multiline,
+            maxLines: 3,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildZakatSection() {
+    return Container(
+      padding: const EdgeInsets.all(AppSizes.paddingMedium),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(AppSizes.radiusMedium),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Zakat Type Dropdown
+          DropdownButtonFormField<ZakatType>(
+            value: _selectedZakatType,
+            decoration: InputDecoration(
+              labelText: 'Jenis Zakat *',
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(AppSizes.radiusMedium),
+              ),
+              filled: true,
+              fillColor: Colors.white,
+            ),
+            items: _zakatTypes.map((type) {
+              return DropdownMenuItem(
+                value: type,
+                child: Text(type.name),
+              );
+            }).toList(),
+            onChanged: (value) {
+              setState(() => _selectedZakatType = value);
+            },
+            validator: (value) {
+              if (value == null) return 'Pilih jenis zakat';
+              return null;
+            },
+          ),
+          
+          const SizedBox(height: AppSizes.paddingMedium),
+          
+          // Rice Type Dropdown (for payment type uang)
+          if (_paymentType == PaymentType.uang && _riceTypes.isNotEmpty)
+            Column(
+              children: [
+                DropdownButtonFormField<RiceType>(
+                  value: _selectedRiceType,
+                  decoration: InputDecoration(
+                    labelText: 'Jenis Beras (Patokan Harga) *',
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(AppSizes.radiusMedium),
+                    ),
+                    filled: true,
+                    fillColor: Colors.white,
+                    helperText: 'Pilih jenis beras untuk kalkulasi harga',
+                    helperMaxLines: 2,
+                  ),
+                  items: _riceTypes.map((type) {
+                    return DropdownMenuItem(
+                      value: type,
+                      child: Text('${type.name} - ${type.formattedPrice}/kg'),
+                    );
+                  }).toList(),
+                  onChanged: (value) {
+                    setState(() {
+                      _selectedRiceType = value;
+                      // Recalculate when rice type changes
+                      if (_numberOfPeopleController.text.isNotEmpty) {
+                        final numberOfPeople = int.tryParse(_numberOfPeopleController.text);
+                        if (numberOfPeople != null && numberOfPeople > 0) {
+                          _calculateAmount(numberOfPeople);
+                        }
+                      }
+                    });
+                  },
+                  validator: (value) {
+                    if (_paymentType == PaymentType.uang && value == null) {
+                      return 'Pilih jenis beras';
+                    }
+                    return null;
+                  },
+                ),
+                const SizedBox(height: AppSizes.paddingMedium),
+              ],
+            ),
+          
+          CustomTextField(
+            label: 'Jumlah Jiwa *',
+            hint: 'Masukkan jumlah jiwa',
+            controller: _numberOfPeopleController,
+            validator: Validators.numberOfPeople,
+            keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          ),
+          
+          const SizedBox(height: AppSizes.paddingMedium),
+          
+          // Payment Type Selector
+          const Text('Jenis Bayar *', style: AppTextStyles.bodyLarge),
+          const SizedBox(height: AppSizes.paddingSmall),
+          Row(
+            children: [
+              Expanded(
+                child: _buildPaymentTypeCard(
+                  type: PaymentType.beras,
+                  icon: Icons.grain,
+                  label: 'Beras',
+                  selected: _paymentType == PaymentType.beras,
+                ),
+              ),
+              const SizedBox(width: AppSizes.paddingSmall),
+              Expanded(
+                child: _buildPaymentTypeCard(
+                  type: PaymentType.uang,
+                  icon: Icons.attach_money,
+                  label: 'Uang',
+                  selected: _paymentType == PaymentType.uang,
+                ),
+              ),
+            ],
+          ),
+          
+          const SizedBox(height: AppSizes.paddingMedium),
+          
+          // Amount fields (conditional based on payment type)
+          if (_paymentType == PaymentType.beras)
+            CustomTextField(
+              label: 'Jumlah Beras (kg) *',
+              hint: 'Masukkan jumlah beras',
+              controller: _amountRiceController,
+              validator: (value) => Validators.amountRice(value, isRequired: true),
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              inputFormatters: [
+                FilteringTextInputFormatter.allow(RegExp(r'^\d+\.?\d{0,2}')),
+              ],
+            )
+          else
+            Column(
+              children: [
+                CustomTextField(
+                  label: 'Infaq/Shadaqah (Opsional)',
+                  hint: '0',
+                  controller: _infaqController,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [CurrencyInputFormatter()],
+                  prefixIcon: const Padding(
+                    padding: EdgeInsets.only(left: 16, top: 14),
+                    child: Text(
+                      'Rp',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w500,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: AppSizes.paddingSmall),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.blue.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.blue.shade200),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.info_outline, size: 16, color: Colors.blue.shade700),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Rincian pembayaran akan ditampilkan di bawah',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.blue.shade700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          
+          const SizedBox(height: AppSizes.paddingMedium),
+          
+          // Payment Date
+          InkWell(
+            onTap: _selectDate,
+            child: InputDecorator(
+              decoration: InputDecoration(
+                labelText: 'Tanggal Bayar *',
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(AppSizes.radiusMedium),
+                ),
+                filled: true,
+                fillColor: Colors.white,
+                suffixIcon: const Icon(Icons.calendar_today),
+              ),
+              child: Text(
+                _formatDate(_paymentDate),
+                style: AppTextStyles.bodyLarge,
+              ),
+            ),
+          ),
+          
+          const SizedBox(height: AppSizes.paddingMedium),
+          
+          CustomTextField(
+            label: 'Keterangan (Opsional)',
+            hint: 'Tambahan keterangan',
+            controller: _notesController,
+            validator: Validators.notes,
+            keyboardType: TextInputType.multiline,
+            maxLines: 3,
+            maxLength: 500,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPaymentTypeCard({
+    required String type,
+    required IconData icon,
+    required String label,
+    required bool selected,
+  }) {
+    return InkWell(
+      onTap: () {
+        setState(() {
+          _paymentType = type;
+          // Recalculate when switching payment type
+          if (_numberOfPeopleController.text.isNotEmpty) {
+            final numberOfPeople = int.tryParse(_numberOfPeopleController.text);
+            if (numberOfPeople != null && numberOfPeople > 0) {
+              _calculateAmount(numberOfPeople);
+            }
+          }
+        });
+      },
+      borderRadius: BorderRadius.circular(AppSizes.radiusMedium),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: AppSizes.paddingMedium),
+        decoration: BoxDecoration(
+          color: selected ? AppColors.primary.withOpacity(0.1) : Colors.grey.shade100,
+          borderRadius: BorderRadius.circular(AppSizes.radiusMedium),
+          border: Border.all(
+            color: selected ? AppColors.primary : Colors.grey.shade300,
+            width: selected ? 2 : 1,
+          ),
+        ),
+        child: Column(
+          children: [
+            Icon(
+              icon,
+              color: selected ? AppColors.primary : Colors.grey,
+              size: 32,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: selected ? FontWeight.bold : FontWeight.normal,
+                color: selected ? AppColors.primary : Colors.grey,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+  
+  Widget _buildSummaryCard() {
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.1),
+            blurRadius: 10,
+            offset: const Offset(0, -2),
+          ),
+        ],
+      ),
+      child: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // Rincian pembayaran header
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Rincian Pembayaran',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                  if (_calculationInfo != null)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: AppColors.primary.withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        _calculationInfo!,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                          color: AppColors.primary,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              
+              // Zakat amount
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Zakat Fitrah',
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                  Text(
+                    Formatters.currency(_zakatAmount),
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w500,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                ],
+              ),
+              
+              // Infaq amount (if any)
+              if (_infaqAmount > 0) ...[
+                const SizedBox(height: 8),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'Infaq/Shadaqah',
+                      style: TextStyle(
+                        fontSize: 14,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      Formatters.currency(_infaqAmount),
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+              
+              const SizedBox(height: 8),
+              const Divider(height: 1),
+              const SizedBox(height: 8),
+              
+              // Total amount
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Total Pembayaran',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                  Text(
+                    Formatters.currency(_totalAmount),
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.primary,
+                    ),
+                  ),
+                ],
+              ),
+              
+              const SizedBox(height: 16),
+              
+              // Submit button
+              CustomButton(
+                text: 'Simpan Transaksi',
+                onPressed: _submit,
+                icon: Icons.check_circle,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
